@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">Hardik Audio</string>
+    <string name="nav_dashboard">Studio</string>
+    <string name="nav_noise">Noise</string>
+    <string name="nav_connect">Connect</string>
+    <string name="nav_device">Device</string>
+    <string name="cd_back">Back to dashboard</string>
+    <string name="cd_theme_toggle">Switch theme mode</string>
+    <string name="cd_device_info">Device details and firmware</string>
+    <string name="cd_earbuds_hero">Hardik Nord 3 Pro wireless earbuds and pebble charging case</string>
+    <string name="cd_close_sheet">Close panel</string>
+    <string name="label_live_telemetry">LIVE TELEMETRY</string>
+    <string name="label_left_bud">Left Bud</string>
+    <string name="label_right_bud">Right Bud</string>
+    <string name="label_case">Case</string>
+    <string name="label_noise_control">Noise Control</string>
+    <string name="label_spatial_audio">Spatial Audio</string>
+    <string name="label_master_eq">Master EQ</string>
+    <string name="label_touch_controls">Touch Controls</string>
+    <string name="label_find_fit">Find &amp; Fit Test</string>
+    <string name="label_multipoint">Multipoint</string>
+    <string name="label_connect_update">Connect &amp; Update</string>
+    <string name="label_device_details">Device Details</string>
+    <string name="action_test_fit">Test Ear Tip Fit</string>
+    <string name="action_ring_left">Ring Left Bud</string>
+    <string name="action_ring_right">Ring Right Bud</string>
+    <string name="action_stop_ring">Stop Ringing</string>
+    <string name="action_calibrate_anc">Run Ear Canal Calibration</string>
+    <string name="action_replay_connect">Replay Connect Animation</string>
+    <string name="action_sync_bluetooth">Sync Paired Bluetooth Audio</string>
+    <string name="label_app_update">AUDIO OS Update</string>
+    <string name="action_open_app_updates">Open AUDIO OS Update Manager</string>
+</resources>

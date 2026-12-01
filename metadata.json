@@ -1,0 +1,6 @@
+{
+  "name": "Hardik Audio",
+  "description": "Monochrome frosted-glass companion app for Hardik Nord 3 Pro wireless earbuds with ANC control, Spatial Audio, Master EQ, universal connect, and OTA updates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

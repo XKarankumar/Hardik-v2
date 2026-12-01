@@ -1,0 +1,12 @@
+{
+  "versionName": "1.1.0",
+  "versionCode": 2,
+  "apkDownloadUrl": "https://OWNER.github.io/REPO/or-github-release-https-url/audio-os-v1.1.0-release.apk",
+  "apkSha256": "REPLACE_WITH_64_HEX_CHAR_SHA256_OF_SIGNED_APK",
+  "fileSize": 18421760,
+  "releaseNotes": "- Improved ANC adaptive wind-noise filtering\n- AUDIO OS background OTA verification\n- Stability and Bluetooth telemetry improvements",
+  "releaseDate": "2026-12-01",
+  "minimumSupportedVersion": "1.0",
+  "mandatoryUpdate": false,
+  "rolloutPercentage": 100
+}

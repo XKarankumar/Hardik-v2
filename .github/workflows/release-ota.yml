@@ -1,0 +1,192 @@
+name: AUDIO OS Release & OTA Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. v1.1.0)"
+        required: true
+      mandatory_update:
+        description: "Mark update mandatory for old versions"
+        type: boolean
+        default: false
+      rollout_percentage:
+        description: "Staged rollout percentage (1-100)"
+        default: "100"
+      minimum_supported_version:
+        description: "Minimum supported versionName before mandatory upgrade"
+        default: "1.0"
+      release_notes:
+        description: "Release notes shown in AUDIO OS Update UI & notifications"
+        default: "Performance improvements, OTA verification enhancements, and bug fixes."
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build-and-publish-ota:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate required secrets
+        run: |
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "ERROR: Missing GitHub Actions secret $var" >&2
+              exit 1
+            fi
+          done
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: 2. Decode Android release keystore & extract pinned certificate SHA-256
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+
+          if [ "$ANDROID_KEY_ALIAS" != "upload" ]; then
+            echo "WARNING: app/build.gradle.kts release signingConfig uses keyAlias 'upload'. Ensure your keystore contains alias 'upload' or matches."
+          fi
+
+          CERT_SHA256=$(keytool -list -v -keystore "$KEYSTORE_FILE" \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            | awk -F'SHA256: ' '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}')
+
+          if [ "${#CERT_SHA256}" -ne 64 ]; then
+            echo "ERROR: Failed to extract 64-char certificate SHA-256 fingerprint" >&2
+            exit 1
+          fi
+          echo "OTA_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+
+      - name: Configure .env for Secrets Gradle Plugin
+        run: |
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          MANIFEST_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}/update-manifest.json"
+          {
+            echo "OTA_MANIFEST_URL=${MANIFEST_URL}"
+            echo "OTA_SIGNING_CERT_SHA256=${OTA_CERT_SHA256}"
+          } > .env
+          echo "MANIFEST_URL=${MANIFEST_URL}" >> "$GITHUB_ENV"
+
+      - name: 3. Verify monotonically increasing versionCode against published manifest
+        id: version_meta
+        run: |
+          V_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          V_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG_NAME="${{ github.event.inputs.release_tag || github.ref_name }}"
+
+          echo "version_code=${V_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${V_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+          if curl -fsSL "${MANIFEST_URL}" -o /tmp/prev-manifest.json; then
+            PREV_CODE=$(python3 -c 'import json; print(json.load(open("/tmp/prev-manifest.json"))["versionCode"])')
+            if [ "$V_CODE" -le "$PREV_CODE" ]; then
+              echo "ERROR: versionCode ($V_CODE) must be strictly greater than previously published versionCode ($PREV_CODE)." >&2
+              exit 1
+            fi
+          else
+            echo "No prior published manifest found at ${MANIFEST_URL}; treating this as initial release."
+          fi
+
+      - name: 4. Run unit & Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: 5. Build signed Release APK & Play App Bundle (AAB)
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease
+
+      - name: 6. Verify APK signature & compute SHA-256
+        id: apk_meta
+        run: |
+          RAW_APK="app/build/outputs/apk/release/app-release.apk"
+          RAW_AAB="app/build/outputs/bundle/release/app-release.aab"
+          TAG_NAME="${{ steps.version_meta.outputs.tag_name }}"
+          OUT_APK="audio-os-${TAG_NAME}-release.apk"
+          OUT_AAB="audio-os-${TAG_NAME}-release.aab"
+
+          cp "$RAW_APK" "$OUT_APK"
+          cp "$RAW_AAB" "$OUT_AAB"
+
+          APKSIGNER_BIN=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)
+          "$APKSIGNER_BIN" verify --print-certs "$OUT_APK"
+
+          APK_SHA=$(sha256sum "$OUT_APK" | awk '{print $1}')
+          echo "$APK_SHA  $OUT_APK" > "${OUT_APK}.sha256"
+
+          mkdir -p gh-pages-site
+          DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/${OUT_APK}"
+          chmod +x ota/generate-manifest.sh
+          ./ota/generate-manifest.sh \
+            --apk "$OUT_APK" \
+            --version-name "${{ steps.version_meta.outputs.version_name }}" \
+            --version-code "${{ steps.version_meta.outputs.version_code }}" \
+            --download-url "$DL_URL" \
+            --notes "${{ github.event.inputs.release_notes || 'Performance improvements and bug fixes.' }}" \
+            --min-supported "${{ github.event.inputs.minimum_supported_version || '1.0' }}" \
+            --mandatory "${{ github.event.inputs.mandatory_update || 'false' }}" \
+            --rollout "${{ github.event.inputs.rollout_percentage || '100' }}" \
+            --out gh-pages-site/update-manifest.json
+
+          echo "apk_file=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "aab_file=$OUT_AAB" >> "$GITHUB_OUTPUT"
+          echo "sha_file=${OUT_APK}.sha256" >> "$GITHUB_OUTPUT"
+          echo "download_url=$DL_URL" >> "$GITHUB_OUTPUT"
+
+      - name: 7. Upload signed APK, AAB, SHA-256 & manifest to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version_meta.outputs.tag_name }}
+          name: "AUDIO OS ${{ steps.version_meta.outputs.tag_name }}"
+          body: ${{ github.event.inputs.release_notes || 'AUDIO OS release build with verified OTA manifest.' }}
+          files: |
+            ${{ steps.apk_meta.outputs.apk_file }}
+            ${{ steps.apk_meta.outputs.aab_file }}
+            ${{ steps.apk_meta.outputs.sha_file }}
+            gh-pages-site/update-manifest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 8. Publish update-manifest.json to GitHub Pages (gh-pages)
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./gh-pages-site
+          publish_branch: gh-pages
+          keep_files: true
+
+      - name: 9. Verify published APK download URL is live over HTTPS
+        run: |
+          curl -fsSLI "${{ steps.apk_meta.outputs.download_url }}"
