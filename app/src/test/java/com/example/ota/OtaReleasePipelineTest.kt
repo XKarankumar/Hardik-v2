@@ -39,12 +39,18 @@ class OtaReleasePipelineTest {
         assertTrue(content.contains("ANDROID_KEY_PASSWORD"))
         assertTrue(content.contains("ANDROID_KEY_ALIAS"))
         assertTrue(content.contains("::add-mask::"))
+        assertTrue(content.contains("java-version: \"21\""))
+        assertTrue(content.contains("platforms;android-36.1"))
         assertTrue(content.contains("gradle-version: \"9.3.1\""))
+        assertTrue(content.contains("keytool -changealias"))
+        assertTrue(content.contains("jarsigner -keystore"))
+        assertTrue(content.contains("BuildConfig.java"))
         assertTrue(content.contains(":app:testDebugUnitTest :app:lintDebug"))
         assertTrue(content.contains(":app:assembleRelease :app:bundleRelease"))
         assertTrue(content.contains("apksigner"))
         assertTrue(content.contains("aapt2"))
         assertTrue(content.contains("fail_on_unmatched_files: true"))
+        assertTrue(content.contains("gh-pages-site/index.html"))
         assertTrue(content.contains("peaceiris/actions-gh-pages@v4"))
         assertFalse("Workflow must not echo raw keystore secret", content.contains("echo \"\$ANDROID_KEYSTORE_PASSWORD\""))
     }
@@ -60,7 +66,7 @@ class OtaReleasePipelineTest {
     }
 
     @Test
-    fun `generate manifest script produces valid schema and rejects insecure urls`() {
+    fun `generate manifest script produces valid schema and html and rejects insecure urls`() {
         val root = resolveProjectRoot()
         val script = File(root, "ota/generate-manifest.sh")
         assertTrue(script.exists())
@@ -72,7 +78,9 @@ class OtaReleasePipelineTest {
         val notesFile = tempFolder.newFile("notes.txt")
         notesFile.writeText("- Verified OTA pipeline\n- Improved ANC clarity")
 
-        val outManifest = File(tempFolder.newFolder("out"), "update-manifest.json")
+        val outDir = tempFolder.newFolder("out")
+        val outManifest = File(outDir, "update-manifest.json")
+        val outHtml = File(outDir, "index.html")
 
         val okProc = ProcessBuilder(
             "bash",
@@ -86,6 +94,7 @@ class OtaReleasePipelineTest {
             "--mandatory", "false",
             "--rollout", "100",
             "--out", outManifest.absolutePath,
+            "--html-out", outHtml.absolutePath,
         ).redirectErrorStream(true).start()
 
         val okExit = okProc.waitFor()
@@ -97,6 +106,8 @@ class OtaReleasePipelineTest {
         assertEquals(2L, parsed.versionCode)
         assertEquals(payload.size.toLong(), parsed.fileSizeBytes)
         assertEquals(ApkSecurityVerifier.sha256Hex(payload), parsed.apkSha256)
+        assertTrue("Expected Pages index.html to be generated", outHtml.exists())
+        assertTrue(outHtml.readText().contains("AUDIO OS v1.1.0 (2)"))
 
         val badProc = ProcessBuilder(
             "bash",

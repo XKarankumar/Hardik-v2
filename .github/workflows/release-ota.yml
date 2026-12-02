@@ -37,18 +37,68 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Validate required secrets
+        env:
+          PRIMARY_KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ALT_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          PRIMARY_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ALT_KS_PASS: ${{ secrets.STORE_PASSWORD }}
+          PRIMARY_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ALT_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          PRIMARY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ALT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          KS_B64="${PRIMARY_KS_B64:-${ALT_KS_B64:-}}"
+          KS_PASS="${PRIMARY_KS_PASS:-${ALT_KS_PASS:-}}"
+          KEY_PASS="${PRIMARY_KEY_PASS:-${ALT_KEY_PASS:-}}"
+          KEY_ALIAS="${PRIMARY_KEY_ALIAS:-${ALT_KEY_ALIAS:-upload}}"
+
+          echo "Secret audit (values never printed):"
+          [ -n "$KS_B64" ] && echo "  [OK] ANDROID_KEYSTORE_BASE64" || echo "  [MISSING] ANDROID_KEYSTORE_BASE64"
+          [ -n "$KS_PASS" ] && echo "  [OK] ANDROID_KEYSTORE_PASSWORD" || echo "  [MISSING] ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$KEY_PASS" ] && echo "  [OK] ANDROID_KEY_PASSWORD" || echo "  [MISSING] ANDROID_KEY_PASSWORD"
+          echo "  [INFO] ANDROID_KEY_ALIAS resolved to '${KEY_ALIAS}' (optional; defaults to 'upload')"
+
+          missing=()
+          [ -z "$KS_B64" ] && missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "$KS_PASS" ] && missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "$KEY_PASS" ] && missing+=("ANDROID_KEY_PASSWORD")
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
+            echo "Configure them in GitHub -> Repository Settings -> Secrets and variables -> Actions:"
+            echo "  - ANDROID_KEYSTORE_BASE64 (base64-encoded release .jks / .keystore file)"
+            echo "  - ANDROID_KEYSTORE_PASSWORD (keystore password)"
+            echo "  - ANDROID_KEY_PASSWORD (private key password)"
+            echo "  - ANDROID_KEY_ALIAS (optional; defaults to 'upload')"
+            exit 1
+          fi
+
+          echo "::add-mask::$KS_B64"
+          echo "::add-mask::$KS_PASS"
+          echo "::add-mask::$KEY_PASS"
+          echo "RESOLVED_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+
       - name: 1. Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: 2. Set up JDK 17
+      - name: 2. Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
-      - name: 3. Set up Gradle & Android SDK cache
+      - name: 3. Set up Android SDK & Gradle 9.3.1
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Android SDK 36.1 & Build Tools 36.0.0
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "platforms;android-36.1" "build-tools;36.0.0"
+
+      - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
@@ -60,11 +110,11 @@ jobs:
           elif command -v gradle >/dev/null 2>&1; then
             echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
           else
-            echo "ERROR: Neither ./gradlew nor system gradle was found." >&2
+            echo "::error::Neither ./gradlew nor system gradle was found."
             exit 1
           fi
 
-      - name: 4. Validate required secrets
+      - name: 4. Decode release keystore, verify credentials & extract certificate SHA-256
         env:
           PRIMARY_KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ALT_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -72,56 +122,16 @@ jobs:
           ALT_KS_PASS: ${{ secrets.STORE_PASSWORD }}
           PRIMARY_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ALT_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
-          PRIMARY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           KS_B64="${PRIMARY_KS_B64:-${ALT_KS_B64:-}}"
           KS_PASS="${PRIMARY_KS_PASS:-${ALT_KS_PASS:-}}"
           KEY_PASS="${PRIMARY_KEY_PASS:-${ALT_KEY_PASS:-}}"
-          KEY_ALIAS="${PRIMARY_KEY_ALIAS:-upload}"
-
-          missing=()
-          if [ -z "$KS_B64" ]; then
-            missing+=("ANDROID_KEYSTORE_BASE64")
-          fi
-          if [ -z "$KS_PASS" ]; then
-            missing+=("ANDROID_KEYSTORE_PASSWORD")
-          fi
-          if [ -z "$KEY_PASS" ]; then
-            missing+=("ANDROID_KEY_PASSWORD")
-          fi
-
-          if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
-            echo "Configure them in GitHub -> Repository Settings -> Secrets and variables -> Actions:"
-            echo "  - ANDROID_KEYSTORE_BASE64 (base64-encoded release .jks/.keystore)"
-            echo "  - ANDROID_KEYSTORE_PASSWORD (keystore store password)"
-            echo "  - ANDROID_KEY_PASSWORD (key password for alias 'upload')"
-            echo "  - ANDROID_KEY_ALIAS (optional, must match 'upload' in app/build.gradle.kts)"
-            exit 1
-          fi
-
-          if [ "$KEY_ALIAS" != "upload" ]; then
-            echo "::error::ANDROID_KEY_ALIAS is '$KEY_ALIAS', but app/build.gradle.kts release signingConfig requires keyAlias 'upload'."
-            exit 1
-          fi
-
-          echo "::add-mask::$KS_B64"
-          echo "::add-mask::$KS_PASS"
-          echo "::add-mask::$KEY_PASS"
-          echo "RESOLVED_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-
-      - name: 5. Decode release keystore & extract certificate SHA-256
-        env:
-          PRIMARY_KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ALT_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          PRIMARY_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ALT_KS_PASS: ${{ secrets.STORE_PASSWORD }}
-        run: |
-          KS_B64="${PRIMARY_KS_B64:-${ALT_KS_B64:-}}"
-          KS_PASS="${PRIMARY_KS_PASS:-${ALT_KS_PASS:-}}"
           KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore.jks"
 
-          printf '%s' "$KS_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+          if ! printf '%s' "$KS_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid Base64."
+            exit 1
+          fi
           chmod 600 "$KEYSTORE_FILE"
 
           if [ ! -s "$KEYSTORE_FILE" ]; then
@@ -131,37 +141,80 @@ jobs:
 
           if ! keytool -list -v -keystore "$KEYSTORE_FILE" \
             -alias "$RESOLVED_KEY_ALIAS" \
-            -storepass "$KS_PASS" > "${RUNNER_TEMP}/keytool-cert.txt"; then
-            echo "::error::Failed to open keystore or find alias '$RESOLVED_KEY_ALIAS'. Verify ANDROID_KEYSTORE_PASSWORD and keystore alias."
-            rm -f "${RUNNER_TEMP}/keytool-cert.txt"
+            -storepass "$KS_PASS" > "${RUNNER_TEMP}/keytool-cert.txt" 2>"${RUNNER_TEMP}/keytool-err.txt"; then
+            cat "${RUNNER_TEMP}/keytool-err.txt" >&2
+            echo "::error::Failed to open keystore or find alias '$RESOLVED_KEY_ALIAS'. Verify ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS."
+            rm -f "${RUNNER_TEMP}/keytool-cert.txt" "${RUNNER_TEMP}/keytool-err.txt"
             exit 1
           fi
 
           CERT_SHA256=$(awk -F'SHA256: ' '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}' "${RUNNER_TEMP}/keytool-cert.txt")
-          rm -f "${RUNNER_TEMP}/keytool-cert.txt"
+          KS_TYPE=$(awk -F': ' '/Keystore type:/{print toupper($2); exit}' "${RUNNER_TEMP}/keytool-cert.txt")
+          rm -f "${RUNNER_TEMP}/keytool-cert.txt" "${RUNNER_TEMP}/keytool-err.txt"
 
           if [[ ! "$CERT_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
             echo "::error::Could not parse 64-character SHA-256 fingerprint from release certificate."
             exit 1
           fi
 
+          if [[ "$KS_TYPE" == *"PKCS12"* ]] && [ "$KS_PASS" != "$KEY_PASS" ]; then
+            echo "::error::PKCS12 keystores do not support separate store and key passwords. Set ANDROID_KEY_PASSWORD equal to ANDROID_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+
+          # Verify private key password before Gradle build using an ephemeral probe archive
+          python3 -c "import zipfile; z=zipfile.ZipFile('${RUNNER_TEMP}/probe.jar','w'); z.writestr('probe.txt','ok'); z.close()"
+          if ! jarsigner -keystore "$KEYSTORE_FILE" -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+            "${RUNNER_TEMP}/probe.jar" "$RESOLVED_KEY_ALIAS" >/dev/null 2>"${RUNNER_TEMP}/jarsigner-err.txt"; then
+            cat "${RUNNER_TEMP}/jarsigner-err.txt" >&2
+            rm -f "${RUNNER_TEMP}/probe.jar" "${RUNNER_TEMP}/jarsigner-err.txt"
+            echo "::error::Private key access failed for alias '$RESOLVED_KEY_ALIAS'. Verify ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+          rm -f "${RUNNER_TEMP}/probe.jar" "${RUNNER_TEMP}/jarsigner-err.txt"
+
+          # Preserve existing signing identity/certificate while matching app/build.gradle.kts keyAlias 'upload'
+          if [ "$RESOLVED_KEY_ALIAS" != "upload" ]; then
+            keytool -changealias \
+              -keystore "$KEYSTORE_FILE" \
+              -alias "$RESOLVED_KEY_ALIAS" \
+              -destalias "upload" \
+              -storepass "$KS_PASS" \
+              -keypass "$KEY_PASS"
+            MAPPED_SHA=$(keytool -list -v -keystore "$KEYSTORE_FILE" -alias "upload" -storepass "$KS_PASS" \
+              | awk -F'SHA256: ' '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}')
+            if [ "$MAPPED_SHA" != "$CERT_SHA256" ]; then
+              echo "::error::Alias mapping altered certificate fingerprint unexpectedly."
+              exit 1
+            fi
+          fi
+
           echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
           echo "OTA_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
-          echo "Verified release certificate SHA-256 fingerprint (${CERT_SHA256:0:12}...)"
+          echo "Verified ${KS_TYPE:-release} keystore and certificate SHA-256 (${CERT_SHA256:0:12}...)"
 
-      - name: 6. Configure .env for Secrets Gradle Plugin
+      - name: 5. Configure .env for Secrets Gradle Plugin
+        env:
+          CUSTOM_MANIFEST_URL: ${{ secrets.OTA_MANIFEST_URL }}
         run: |
           OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           REPO_NAME="${GITHUB_REPOSITORY#*/}"
-          MANIFEST_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}/update-manifest.json"
+          DEFAULT_MANIFEST_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}/update-manifest.json"
+          MANIFEST_URL="${CUSTOM_MANIFEST_URL:-$DEFAULT_MANIFEST_URL}"
+
+          if [[ "$MANIFEST_URL" != https://* ]]; then
+            echo "::error::OTA_MANIFEST_URL must start with https:// (got '$MANIFEST_URL')."
+            exit 1
+          fi
+
           {
             echo "OTA_MANIFEST_URL=${MANIFEST_URL}"
             echo "OTA_SIGNING_CERT_SHA256=${OTA_CERT_SHA256}"
           } > .env
           echo "MANIFEST_URL=${MANIFEST_URL}" >> "$GITHUB_ENV"
-          echo "Configured OTA_MANIFEST_URL=${MANIFEST_URL}"
+          echo "Configured Secrets plugin .env for ${MANIFEST_URL}"
 
-      - name: 7. Validate version metadata & monotonic versionCode
+      - name: 6. Validate version metadata & monotonic versionCode
         id: version_meta
         env:
           INPUT_TAG: ${{ github.event.inputs.release_tag }}
@@ -180,8 +233,8 @@ jobs:
           )
 
           TAG_NAME="${INPUT_TAG:-$REF_NAME}"
-          if [[ -z "$TAG_NAME" || "$TAG_NAME" =~ [[:space:]] ]]; then
-            echo "::error::Invalid release tag '$TAG_NAME'. Use a tag such as v1.1.0 without spaces."
+          if [[ -z "$TAG_NAME" || "$TAG_NAME" =~ [[:space:]] || "$TAG_NAME" == "main" || "$TAG_NAME" == "master" ]]; then
+            echo "::error::Invalid release tag '$TAG_NAME'. Use a version tag such as v1.1.0."
             exit 1
           fi
           if [[ "$V_CODE" -lt 1 || -z "$V_NAME" ]]; then
@@ -200,21 +253,27 @@ jobs:
           echo "version_name=${V_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
+          PREV_CODE=""
           if curl -fsSL "${MANIFEST_URL}" -o /tmp/prev-manifest.json; then
-            PREV_CODE=$(python3 -c 'import json; print(json.load(open("/tmp/prev-manifest.json"))["versionCode"])')
+            PREV_CODE=$(python3 -c 'import json; print(json.load(open("/tmp/prev-manifest.json"))["versionCode"])' || true)
+          elif git show origin/gh-pages:update-manifest.json > /tmp/prev-manifest.json 2>/dev/null; then
+            PREV_CODE=$(python3 -c 'import json; print(json.load(open("/tmp/prev-manifest.json"))["versionCode"])' || true)
+          fi
+
+          if [[ "$PREV_CODE" =~ ^[0-9]+$ ]]; then
             if [ "$V_CODE" -le "$PREV_CODE" ]; then
               echo "::error::versionCode ($V_CODE) must be strictly greater than previously published versionCode ($PREV_CODE)."
               exit 1
             fi
             echo "Monotonic versionCode check passed: $V_CODE > $PREV_CODE"
           else
-            echo "No prior manifest live at ${MANIFEST_URL}; continuing initial release check."
+            echo "No prior published manifest found; proceeding with initial versionCode=$V_CODE."
           fi
 
-      - name: 8. Run unit tests, Robolectric suite & Android Lint
+      - name: 7. Run unit tests, Robolectric suite & Android Lint
         run: $GRADLE_CMD :app:testDebugUnitTest :app:lintDebug --no-daemon
 
-      - name: 9. Build signed Release APK & Play App Bundle (AAB)
+      - name: 8. Build signed Release APK & Play App Bundle (AAB)
         env:
           PRIMARY_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ALT_KS_PASS: ${{ secrets.STORE_PASSWORD }}
@@ -225,7 +284,7 @@ jobs:
           export KEY_PASSWORD="${PRIMARY_KEY_PASS:-${ALT_KEY_PASS:-}}"
           $GRADLE_CMD :app:assembleRelease :app:bundleRelease --no-daemon
 
-      - name: 10. Verify APK signature, metadata, BuildConfig & generate OTA manifest
+      - name: 9. Verify APK signature, metadata, BuildConfig & generate OTA manifest + website
         id: apk_meta
         env:
           INPUT_NOTES: ${{ github.event.inputs.release_notes }}
@@ -242,6 +301,13 @@ jobs:
 
           if [ ! -f "$RAW_APK" ] || [ ! -f "$RAW_AAB" ]; then
             echo "::error::Expected release artifacts missing ($RAW_APK or $RAW_AAB)."
+            exit 1
+          fi
+
+          # Verify Secrets Gradle Plugin injected real OTA config into Release BuildConfig
+          BC_FILE="app/build/generated/source/buildConfig/release/com/example/BuildConfig.java"
+          if [ ! -f "$BC_FILE" ] || grep -qE 'MY_OTA_MANIFEST_URL|MY_OTA_SIGNING_CERT_SHA256' "$BC_FILE"; then
+            echo "::error::Release BuildConfig contains unconfigured placeholders instead of .env values."
             exit 1
           fi
 
@@ -281,10 +347,8 @@ jobs:
           print(f"Verified APK metadata: pkg={pkg}, versionCode={code}, versionName={name}")
           PYEOF
 
-          if command -v jarsigner >/dev/null 2>&1; then
-            jarsigner -verify "$OUT_AAB" >/dev/null
-            echo "Verified AAB signature with jarsigner."
-          fi
+          jarsigner -verify "$OUT_AAB" >/dev/null
+          echo "Verified AAB signature with jarsigner."
 
           sha256sum "$OUT_APK" "$OUT_AAB" > checksums.sha256
           sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
@@ -304,14 +368,16 @@ jobs:
             --min-supported "${INPUT_MIN_SUPPORTED:-1.0}" \
             --mandatory "${INPUT_MANDATORY:-false}" \
             --rollout "${INPUT_ROLLOUT:-100}" \
-            --out gh-pages-site/update-manifest.json
+            --out gh-pages-site/update-manifest.json \
+            --html-out gh-pages-site/index.html
 
           echo "apk_file=$OUT_APK" >> "$GITHUB_OUTPUT"
           echo "aab_file=$OUT_AAB" >> "$GITHUB_OUTPUT"
           echo "sha_file=${OUT_APK}.sha256" >> "$GITHUB_OUTPUT"
           echo "download_url=$DL_URL" >> "$GITHUB_OUTPUT"
 
-      - name: 11. Upload signed APK, AAB, checksums & manifest to GitHub Release
+      - name: 10. Upload signed APK, AAB, checksums & manifest to GitHub Release
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version_meta.outputs.tag_name }}
@@ -327,7 +393,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 12. Publish update-manifest.json to GitHub Pages (gh-pages)
+      - name: 11. Publish update-manifest.json & OTA website to GitHub Pages (gh-pages)
+        if: success()
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -335,7 +402,8 @@ jobs:
           publish_branch: gh-pages
           keep_files: true
 
-      - name: 13. Verify published HTTPS download URL & manifest availability
+      - name: 12. Verify published HTTPS download URL & manifest availability
+        if: success()
         run: |
           curl -fsSLI --retry 3 --retry-delay 5 "${{ steps.apk_meta.outputs.download_url }}"
           echo "Verified GitHub Release APK download URL is live."
