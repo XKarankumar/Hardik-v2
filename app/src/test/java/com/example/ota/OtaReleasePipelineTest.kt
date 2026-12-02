@@ -27,6 +27,43 @@ class OtaReleasePipelineTest {
         return File(".").absoluteFile
     }
 
+    private fun extractValidateSecretsScript(workflowText: String): String {
+        val lines = workflowText.lines()
+        val startIdx = lines.indexOfFirst { it.contains("- name: Validate required secrets") }
+        assertTrue("Expected Validate required secrets step", startIdx >= 0)
+        val runIdx = (startIdx + 1 until lines.size).firstOrNull { lines[it].trim() == "run: |" }
+        requireNotNull(runIdx) { "Expected run: | block inside Validate required secrets step" }
+        val scriptLines = mutableListOf<String>()
+        for (i in (runIdx + 1) until lines.size) {
+            val line = lines[i]
+            if (line.isBlank()) {
+                scriptLines += ""
+                continue
+            }
+            if (!line.startsWith("          ")) break
+            scriptLines += line.removePrefix("          ")
+        }
+        return scriptLines.joinToString("\n")
+    }
+
+    private fun runValidateSecretsStep(
+        scriptText: String,
+        envOverrides: Map<String, String>,
+    ): Triple<Int, String, String> {
+        val scriptFile = tempFolder.newFile()
+        scriptFile.writeText("#!/usr/bin/env bash\nset -euo pipefail\n$scriptText\n")
+        val githubEnv = tempFolder.newFile()
+        val pb = ProcessBuilder("bash", scriptFile.absolutePath).redirectErrorStream(true)
+        pb.environment().clear()
+        pb.environment()["PATH"] = System.getenv("PATH") ?: "/usr/bin:/bin"
+        pb.environment()["GITHUB_ENV"] = githubEnv.absolutePath
+        pb.environment().putAll(envOverrides)
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val exitCode = proc.waitFor()
+        return Triple(exitCode, output, githubEnv.readText())
+    }
+
     @Test
     fun `release workflow validates required secrets without printing secret values`() {
         val root = resolveProjectRoot()
@@ -36,8 +73,10 @@ class OtaReleasePipelineTest {
 
         assertTrue(content.contains("ANDROID_KEYSTORE_BASE64"))
         assertTrue(content.contains("ANDROID_KEYSTORE_PASSWORD"))
+        assertTrue(content.contains("KEYSTORE_PASSWORD"))
         assertTrue(content.contains("ANDROID_KEY_PASSWORD"))
         assertTrue(content.contains("ANDROID_KEY_ALIAS"))
+        assertTrue(content.contains("target_commitish:"))
         assertTrue(content.contains("::add-mask::"))
         assertTrue(content.contains("java-version: \"21\""))
         assertTrue(content.contains("platforms;android-36.1"))
@@ -53,6 +92,53 @@ class OtaReleasePipelineTest {
         assertTrue(content.contains("gh-pages-site/index.html"))
         assertTrue(content.contains("peaceiris/actions-gh-pages@v4"))
         assertFalse("Workflow must not echo raw keystore secret", content.contains("echo \"\$ANDROID_KEYSTORE_PASSWORD\""))
+    }
+
+    @Test
+    fun `validate required secrets script rejects missing or whitespace secrets and resolves primary and fallback names`() {
+        val root = resolveProjectRoot()
+        val script = extractValidateSecretsScript(File(root, ".github/workflows/release-ota.yml").readText())
+
+        val (missingExit, missingOut, _) = runValidateSecretsStep(script, emptyMap())
+        assertTrue("Missing secrets must fail step", missingExit != 0)
+        assertTrue(missingOut.contains("[MISSING] ANDROID_KEYSTORE_BASE64"))
+        assertTrue(missingOut.contains("[MISSING] ANDROID_KEYSTORE_PASSWORD"))
+        assertTrue(missingOut.contains("[MISSING] ANDROID_KEY_PASSWORD"))
+
+        val (blankExit, _, _) = runValidateSecretsStep(
+            script,
+            mapOf(
+                "PRIMARY_KS_B64" to "   \n\t  ",
+                "PRIMARY_KS_PASS" to "pass1",
+                "PRIMARY_KEY_PASS" to "pass1",
+            ),
+        )
+        assertTrue("Whitespace-only keystore base64 must fail validation", blankExit != 0)
+
+        val (okPrimaryExit, okPrimaryOut, okPrimaryEnv) = runValidateSecretsStep(
+            script,
+            mapOf(
+                "PRIMARY_KS_B64" to "c2VjcmV0LWJ5dGVz\n",
+                "PRIMARY_KS_PASS" to "super-secret-store-pass",
+                "PRIMARY_KEY_PASS" to "super-secret-key-pass",
+            ),
+        )
+        assertEquals("Primary secrets should pass: $okPrimaryOut", 0, okPrimaryExit)
+        assertTrue(okPrimaryEnv.contains("RESOLVED_KEY_ALIAS=upload"))
+        assertTrue(okPrimaryOut.contains("::add-mask::"))
+        assertFalse(okPrimaryOut.contains("  [OK] super-secret"))
+
+        val (okFallbackExit, okFallbackOut, okFallbackEnv) = runValidateSecretsStep(
+            script,
+            mapOf(
+                "ALT1_KS_B64" to "c2VjcmV0LWJ5dGVz",
+                "ALT1_KS_PASS" to "alt-store-pass",
+                "ALT1_KEY_PASS" to "alt-key-pass",
+                "ALT1_KEY_ALIAS" to "audio-release",
+            ),
+        )
+        assertEquals("Fallback secret aliases should pass: $okFallbackOut", 0, okFallbackExit)
+        assertTrue(okFallbackEnv.contains("RESOLVED_KEY_ALIAS=audio-release"))
     }
 
     @Test

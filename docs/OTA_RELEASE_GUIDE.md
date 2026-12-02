@@ -32,14 +32,14 @@ base64 -w 0 audio-os-release.jks > keystore.b64.txt
 ```
 
 ### Add Repository Secrets in GitHub (`Settings -> Secrets and variables -> Actions`)
-Required secrets:
-- `ANDROID_KEYSTORE_BASE64`: Base64-encoded contents of your release `.jks` / `.keystore` file (`KEYSTORE_BASE64` also supported as fallback).
-- `ANDROID_KEYSTORE_PASSWORD`: Release keystore store password (`STORE_PASSWORD` also supported as fallback).
+Mandatory signing secrets:
+- `ANDROID_KEYSTORE_BASE64`: Base64-encoded contents of your release `.jks` / `.keystore` file (`KEYSTORE_BASE64` and `RELEASE_KEYSTORE_BASE64` also supported as fallbacks).
+- `ANDROID_KEYSTORE_PASSWORD`: Release keystore store password (`KEYSTORE_PASSWORD` and `STORE_PASSWORD` also supported as fallbacks).
 - `ANDROID_KEY_PASSWORD`: Private key password (`KEY_PASSWORD` also supported as fallback). For PKCS12 keystores, this must match `ANDROID_KEYSTORE_PASSWORD`.
 
-Optional secrets:
-- `ANDROID_KEY_ALIAS`: Key alias inside your keystore (defaults to `upload`; if your existing keystore uses another alias, the workflow preserves your key/certificate while mapping it cleanly to `upload` during CI signing).
-- `OTA_MANIFEST_URL`: Optional custom HTTPS manifest URL override (defaults to `https://<owner>.github.io/<repo>/update-manifest.json`).
+Optional OTA & publishing secrets:
+- `ANDROID_KEY_ALIAS`: Key alias inside your keystore (`KEY_ALIAS` fallback; optional, defaults to `upload`; if your existing keystore uses another alias, the workflow preserves your key/certificate while mapping it cleanly to `upload` during CI signing).
+- `OTA_MANIFEST_URL`: Optional custom `https://` manifest URL override (defaults to `https://<owner>.github.io/<repo>/update-manifest.json`).
 
 ### Configure AI Studio Secrets / Local `.env`
 Set these two keys in the **Secrets panel in AI Studio** (or locally in `.env`, never commit `.env`):

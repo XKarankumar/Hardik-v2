@@ -40,43 +40,73 @@ jobs:
       - name: Validate required secrets
         env:
           PRIMARY_KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ALT_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          ALT1_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          ALT2_KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           PRIMARY_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ALT_KS_PASS: ${{ secrets.STORE_PASSWORD }}
+          ALT1_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          ALT2_KS_PASS: ${{ secrets.STORE_PASSWORD }}
           PRIMARY_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ALT_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          ALT1_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
           PRIMARY_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ALT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          ALT1_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          OPT_MANIFEST_URL: ${{ secrets.OTA_MANIFEST_URL }}
         run: |
-          KS_B64="${PRIMARY_KS_B64:-${ALT_KS_B64:-}}"
-          KS_PASS="${PRIMARY_KS_PASS:-${ALT_KS_PASS:-}}"
-          KEY_PASS="${PRIMARY_KEY_PASS:-${ALT_KEY_PASS:-}}"
-          KEY_ALIAS="${PRIMARY_KEY_ALIAS:-${ALT_KEY_ALIAS:-upload}}"
+          KS_B64_RAW="${PRIMARY_KS_B64:-${ALT1_KS_B64:-${ALT2_KS_B64:-}}}"
+          KS_B64_CLEAN="$(printf '%s' "$KS_B64_RAW" | tr -d '[:space:]')"
+          KS_PASS="${PRIMARY_KS_PASS:-${ALT1_KS_PASS:-${ALT2_KS_PASS:-}}}"
+          KEY_PASS="${PRIMARY_KEY_PASS:-${ALT1_KEY_PASS:-}}"
+          KEY_ALIAS_RAW="${PRIMARY_KEY_ALIAS:-${ALT1_KEY_ALIAS:-}}"
+          KEY_ALIAS="$(printf '%s' "$KEY_ALIAS_RAW" | awk '{$1=$1;print}')"
+          if [ -z "$KEY_ALIAS" ]; then
+            KEY_ALIAS="upload"
+          fi
 
-          echo "Secret audit (values never printed):"
-          [ -n "$KS_B64" ] && echo "  [OK] ANDROID_KEYSTORE_BASE64" || echo "  [MISSING] ANDROID_KEYSTORE_BASE64"
-          [ -n "$KS_PASS" ] && echo "  [OK] ANDROID_KEYSTORE_PASSWORD" || echo "  [MISSING] ANDROID_KEYSTORE_PASSWORD"
-          [ -n "$KEY_PASS" ] && echo "  [OK] ANDROID_KEY_PASSWORD" || echo "  [MISSING] ANDROID_KEY_PASSWORD"
+          # Mask sensitive values before any further checks (line-by-line for wrapped Base64)
+          if [ -n "$KS_B64_CLEAN" ]; then
+            echo "::add-mask::$KS_B64_CLEAN"
+            while IFS= read -r line || [ -n "$line" ]; do
+              if [ -n "$line" ]; then
+                echo "::add-mask::$line"
+              fi
+            done <<< "$KS_B64_RAW"
+          fi
+          if [ -n "$KS_PASS" ]; then
+            echo "::add-mask::$KS_PASS"
+          fi
+          if [ -n "$KEY_PASS" ]; then
+            echo "::add-mask::$KEY_PASS"
+          fi
+
+          echo "Mandatory signing secret audit (values never printed):"
+          if [ -n "$KS_B64_CLEAN" ]; then echo "  [OK] ANDROID_KEYSTORE_BASE64"; else echo "  [MISSING] ANDROID_KEYSTORE_BASE64"; fi
+          if [ -n "$KS_PASS" ]; then echo "  [OK] ANDROID_KEYSTORE_PASSWORD"; else echo "  [MISSING] ANDROID_KEYSTORE_PASSWORD"; fi
+          if [ -n "$KEY_PASS" ]; then echo "  [OK] ANDROID_KEY_PASSWORD"; else echo "  [MISSING] ANDROID_KEY_PASSWORD"; fi
+
+          echo "Optional OTA & publishing config:"
           echo "  [INFO] ANDROID_KEY_ALIAS resolved to '${KEY_ALIAS}' (optional; defaults to 'upload')"
+          if [ -n "${OPT_MANIFEST_URL:-}" ]; then
+            echo "  [INFO] OTA_MANIFEST_URL override configured"
+          else
+            echo "  [INFO] OTA_MANIFEST_URL not set; will use default GitHub Pages HTTPS URL"
+          fi
 
           missing=()
-          [ -z "$KS_B64" ] && missing+=("ANDROID_KEYSTORE_BASE64")
-          [ -z "$KS_PASS" ] && missing+=("ANDROID_KEYSTORE_PASSWORD")
-          [ -z "$KEY_PASS" ] && missing+=("ANDROID_KEY_PASSWORD")
+          if [ -z "$KS_B64_CLEAN" ]; then missing+=("ANDROID_KEYSTORE_BASE64"); fi
+          if [ -z "$KS_PASS" ]; then missing+=("ANDROID_KEYSTORE_PASSWORD"); fi
+          if [ -z "$KEY_PASS" ]; then missing+=("ANDROID_KEY_PASSWORD"); fi
 
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
+            echo "::error::Missing or empty mandatory GitHub Actions secrets: ${missing[*]}"
             echo "Configure them in GitHub -> Repository Settings -> Secrets and variables -> Actions:"
-            echo "  - ANDROID_KEYSTORE_BASE64 (base64-encoded release .jks / .keystore file)"
-            echo "  - ANDROID_KEYSTORE_PASSWORD (keystore password)"
-            echo "  - ANDROID_KEY_PASSWORD (private key password)"
+            echo "  - ANDROID_KEYSTORE_BASE64 (single-line base64 of your release .jks / .keystore file; also accepts KEYSTORE_BASE64)"
+            echo "  - ANDROID_KEYSTORE_PASSWORD (keystore store password; also accepts KEYSTORE_PASSWORD or STORE_PASSWORD)"
+            echo "  - ANDROID_KEY_PASSWORD (private key password; also accepts KEY_PASSWORD; must match store password for PKCS12)"
+            echo "Optional secrets:"
             echo "  - ANDROID_KEY_ALIAS (optional; defaults to 'upload')"
+            echo "  - OTA_MANIFEST_URL (optional custom https:// URL override)"
             exit 1
           fi
 
-          echo "::add-mask::$KS_B64"
-          echo "::add-mask::$KS_PASS"
-          echo "::add-mask::$KEY_PASS"
           echo "RESOLVED_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
 
       - name: 1. Checkout repository
@@ -105,7 +135,8 @@ jobs:
 
       - name: Resolve Gradle invocation
         run: |
-          if [ -x "./gradlew" ]; then
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
             echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
           elif command -v gradle >/dev/null 2>&1; then
             echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
@@ -117,15 +148,17 @@ jobs:
       - name: 4. Decode release keystore, verify credentials & extract certificate SHA-256
         env:
           PRIMARY_KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ALT_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          ALT1_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          ALT2_KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           PRIMARY_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ALT_KS_PASS: ${{ secrets.STORE_PASSWORD }}
+          ALT1_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          ALT2_KS_PASS: ${{ secrets.STORE_PASSWORD }}
           PRIMARY_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ALT_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          ALT1_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          KS_B64="${PRIMARY_KS_B64:-${ALT_KS_B64:-}}"
-          KS_PASS="${PRIMARY_KS_PASS:-${ALT_KS_PASS:-}}"
-          KEY_PASS="${PRIMARY_KEY_PASS:-${ALT_KEY_PASS:-}}"
+          KS_B64="${PRIMARY_KS_B64:-${ALT1_KS_B64:-${ALT2_KS_B64:-}}}"
+          KS_PASS="${PRIMARY_KS_PASS:-${ALT1_KS_PASS:-${ALT2_KS_PASS:-}}}"
+          KEY_PASS="${PRIMARY_KEY_PASS:-${ALT1_KEY_PASS:-}}"
           KEYSTORE_FILE="${RUNNER_TEMP}/release-keystore.jks"
 
           if ! printf '%s' "$KS_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"; then
@@ -254,6 +287,7 @@ jobs:
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
           PREV_CODE=""
+          git fetch origin gh-pages --depth=1 2>/dev/null || true
           if curl -fsSL "${MANIFEST_URL}" -o /tmp/prev-manifest.json; then
             PREV_CODE=$(python3 -c 'import json; print(json.load(open("/tmp/prev-manifest.json"))["versionCode"])' || true)
           elif git show origin/gh-pages:update-manifest.json > /tmp/prev-manifest.json 2>/dev/null; then
@@ -276,12 +310,13 @@ jobs:
       - name: 8. Build signed Release APK & Play App Bundle (AAB)
         env:
           PRIMARY_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ALT_KS_PASS: ${{ secrets.STORE_PASSWORD }}
+          ALT1_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          ALT2_KS_PASS: ${{ secrets.STORE_PASSWORD }}
           PRIMARY_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ALT_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          ALT1_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          export STORE_PASSWORD="${PRIMARY_KS_PASS:-${ALT_KS_PASS:-}}"
-          export KEY_PASSWORD="${PRIMARY_KEY_PASS:-${ALT_KEY_PASS:-}}"
+          export STORE_PASSWORD="${PRIMARY_KS_PASS:-${ALT1_KS_PASS:-${ALT2_KS_PASS:-}}}"
+          export KEY_PASSWORD="${PRIMARY_KEY_PASS:-${ALT1_KEY_PASS:-}}"
           $GRADLE_CMD :app:assembleRelease :app:bundleRelease --no-daemon
 
       - name: 9. Verify APK signature, metadata, BuildConfig & generate OTA manifest + website
@@ -381,6 +416,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version_meta.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           name: "AUDIO OS ${{ steps.version_meta.outputs.tag_name }}"
           body_path: release-notes.txt
           fail_on_unmatched_files: true
@@ -401,6 +437,8 @@ jobs:
           publish_dir: ./gh-pages-site
           publish_branch: gh-pages
           keep_files: true
+          user_name: github-actions[bot]
+          user_email: 41898282+github-actions[bot]@users.noreply.github.com
 
       - name: 12. Verify published HTTPS download URL & manifest availability
         if: success()
