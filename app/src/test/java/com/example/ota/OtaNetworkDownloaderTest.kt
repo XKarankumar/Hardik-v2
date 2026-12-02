@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -12,8 +13,13 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class OtaNetworkDownloaderTest {
 
     @get:Rule
@@ -107,20 +113,15 @@ class OtaNetworkDownloaderTest {
         val targetDir = tempFolder.newFolder("ota_resume")
         val apkUrl = server.url("/audio-os.apk").toString()
 
-        // First call returns incomplete stream (content-length exceeds actual bytes sent), causing EOF/IOException
+        // First download drops after sending firstHalf
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setHeader("Content-Length", fullPayload.size.toString())
                 .setBody(Buffer().write(firstHalf))
-                .setBodyDelay(10, java.util.concurrent.TimeUnit.MILLISECONDS),
+                .setHeader("Content-Length", fullPayload.size.toString())
+                .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END),
         )
-
-        // Note: OkHttp sees EOF on short body or socketPolicy DISCONNECT_AT_END; simulate abrupt truncation:
-        val partFile = File(targetDir, "audio_os_v7.apk.part")
-        partFile.writeBytes(firstHalf)
-
-        server.takeRequest(0, java.util.concurrent.TimeUnit.MILLISECONDS) // drain
+        // Second download resumes from splitPoint via Range header
         server.enqueue(
             MockResponse()
                 .setResponseCode(206)
@@ -149,13 +150,19 @@ class OtaNetworkDownloaderTest {
             requireHttps = false,
         )
 
+        val firstAttempt = downloader.downloadApk(manifest, targetDir) { _, _ -> }
+        assertTrue("Expected interrupted download to pause cleanly, got $firstAttempt", firstAttempt is ApkDownloadResult.Paused)
+        assertEquals(firstHalf.size.toLong(), (firstAttempt as ApkDownloadResult.Paused).downloadedBytes)
+
         val resumed = downloader.downloadApk(manifest, targetDir) { _, _ -> }
-        assertTrue(resumed is ApkDownloadResult.Completed)
+        assertTrue("Expected resumed download to complete, got $resumed", resumed is ApkDownloadResult.Completed)
 
         val finalApk = (resumed as ApkDownloadResult.Completed).apkFile
         assertEquals(expectedSha, ApkSecurityVerifier.calculateFileSha256(finalApk))
 
-        val req = server.takeRequest()
-        assertEquals("bytes=$splitPoint-", req.getHeader("Range"))
+        val firstReq = server.takeRequest()
+        assertEquals(null, firstReq.getHeader("Range"))
+        val secondReq = server.takeRequest()
+        assertEquals("bytes=$splitPoint-", secondReq.getHeader("Range"))
     }
 }

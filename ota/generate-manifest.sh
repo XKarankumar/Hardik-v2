@@ -41,17 +41,36 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -f "$APK_PATH" ]]; then
-  echo "ERROR: APK file not found at $APK_PATH" >&2
+if [[ ! -f "$APK_PATH" || ! -s "$APK_PATH" ]]; then
+  echo "ERROR: Non-empty APK file not found at '$APK_PATH'" >&2
+  exit 1
+fi
+
+if [[ -z "${VERSION_NAME// }" ]]; then
+  echo "ERROR: --version-name is required and cannot be empty" >&2
+  exit 1
+fi
+
+if ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]] || [[ "$VERSION_CODE" -lt 1 ]]; then
+  echo "ERROR: --version-code must be a positive integer (got '$VERSION_CODE')" >&2
   exit 1
 fi
 
 if [[ "$DOWNLOAD_URL" != https://* ]]; then
-  echo "ERROR: apkDownloadUrl must start with https://" >&2
+  echo "ERROR: apkDownloadUrl must start with https:// (got '$DOWNLOAD_URL')" >&2
   exit 1
 fi
 
-if [[ -n "$NOTES_FILE" && -f "$NOTES_FILE" ]]; then
+if ! [[ "$ROLLOUT" =~ ^[0-9]+$ ]] || [[ "$ROLLOUT" -lt 0 || "$ROLLOUT" -gt 100 ]]; then
+  echo "ERROR: --rollout must be an integer between 0 and 100 (got '$ROLLOUT')" >&2
+  exit 1
+fi
+
+if [[ -n "$NOTES_FILE" ]]; then
+  if [[ ! -f "$NOTES_FILE" ]]; then
+    echo "ERROR: --notes-file '$NOTES_FILE' not found" >&2
+    exit 1
+  fi
   NOTES_TEXT="$(cat "$NOTES_FILE")"
 fi
 
@@ -61,8 +80,14 @@ else
   APK_SHA256="$(shasum -a 256 "$APK_PATH" | awk '{print $1}')"
 fi
 
+if ! [[ "$APK_SHA256" =~ ^[A-Fa-f0-9]{64}$ ]]; then
+  echo "ERROR: Computed invalid SHA-256 '$APK_SHA256'" >&2
+  exit 1
+fi
+
 FILE_SIZE="$(wc -c < "$APK_PATH" | tr -d ' ')"
 RELEASE_DATE="$(date -u +%Y-%m-%d)"
+mkdir -p "$(dirname "$OUT_PATH")"
 
 python3 - "$OUT_PATH" "$VERSION_NAME" "$VERSION_CODE" "$DOWNLOAD_URL" "$APK_SHA256" "$FILE_SIZE" "$NOTES_TEXT" "$RELEASE_DATE" "$MIN_SUPPORTED" "$MANDATORY" "$ROLLOUT" <<'PYEOF'
 import json
@@ -70,14 +95,14 @@ import sys
 
 out_path, v_name, v_code, dl_url, sha256, fsize, notes, rdate, min_ver, mandatory, rollout = sys.argv[1:]
 manifest = {
-    "versionName": v_name,
+    "versionName": v_name.strip(),
     "versionCode": int(v_code),
-    "apkDownloadUrl": dl_url,
+    "apkDownloadUrl": dl_url.strip(),
     "apkSha256": sha256.lower(),
     "fileSize": int(fsize),
-    "releaseNotes": notes.strip(),
+    "releaseNotes": notes.strip() or "Performance improvements and bug fixes.",
     "releaseDate": rdate,
-    "minimumSupportedVersion": min_ver,
+    "minimumSupportedVersion": min_ver.strip() or "1.0",
     "mandatoryUpdate": mandatory.lower() == "true",
     "rolloutPercentage": max(0, min(100, int(rollout))),
 }

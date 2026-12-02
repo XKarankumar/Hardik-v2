@@ -32,10 +32,13 @@ base64 -w 0 audio-os-release.jks > keystore.b64.txt
 ```
 
 ### Add Repository Secrets in GitHub (`Settings -> Secrets and variables -> Actions`)
-- `ANDROID_KEYSTORE_BASE64`: Contents of `keystore.b64.txt`
-- `ANDROID_KEYSTORE_PASSWORD`: Keystore password
-- `ANDROID_KEY_ALIAS`: `upload`
-- `ANDROID_KEY_PASSWORD`: Key password
+Required secrets:
+- `ANDROID_KEYSTORE_BASE64`: Base64-encoded contents of your release `.jks` / `.keystore` file (`KEYSTORE_BASE64` also supported as fallback).
+- `ANDROID_KEYSTORE_PASSWORD`: Release keystore store password (`STORE_PASSWORD` also supported as fallback).
+- `ANDROID_KEY_PASSWORD`: Private key password for alias `upload` (`KEY_PASSWORD` also supported as fallback).
+
+Optional secret:
+- `ANDROID_KEY_ALIAS`: Defaults to `upload` (must match `upload` in `app/build.gradle.kts` `signingConfigs.release`).
 
 ### Configure AI Studio Secrets / Local `.env`
 Set these two keys in the **Secrets panel in AI Studio** (or locally in `.env`, never commit `.env`):

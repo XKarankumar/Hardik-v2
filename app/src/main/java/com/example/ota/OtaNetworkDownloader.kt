@@ -149,10 +149,10 @@ class OtaNetworkDownloader(
 
                 val totalBytes = if (isPartialResume) {
                     val contentLen = body.contentLength()
-                    if (contentLen > 0L) existingBytes + contentLen else expectedTotal
+                    if (contentLen > 0L) maxOf(expectedTotal, existingBytes + contentLen) else expectedTotal
                 } else {
                     val contentLen = body.contentLength()
-                    if (contentLen > 0L) contentLen else expectedTotal
+                    if (expectedTotal > 0L) expectedTotal else if (contentLen > 0L) contentLen else expectedTotal
                 }
 
                 if (finalFile.exists()) finalFile.delete()
@@ -183,6 +183,14 @@ class OtaNetworkDownloader(
                         }
                     }
                     output.flush()
+                }
+
+                if (totalBytes > 0L && downloadedSoFar < totalBytes) {
+                    return@withContext ApkDownloadResult.Paused(
+                        downloadedBytes = downloadedSoFar,
+                        totalBytes = totalBytes,
+                        reason = "Download incomplete — tap Resume to continue",
+                    )
                 }
 
                 if (!partFile.renameTo(finalFile)) {

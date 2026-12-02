@@ -439,7 +439,7 @@ fun AppUpdateScreen(
                 }
             }
 
-            // Error Card with Recovery Path
+            // Error Card with Recovery & Rollback Guidance
             if (otaState.status is OtaStatus.UpdateFailed) {
                 val err = otaState.status.error
                 Spacer(modifier = Modifier.height(12.dp))
@@ -459,6 +459,11 @@ fun AppUpdateScreen(
                     Text(
                         text = err.message,
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        text = "Recovery: ${err.recoveryHint}",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                 }

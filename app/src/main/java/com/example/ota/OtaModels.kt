@@ -31,17 +31,20 @@ sealed class OtaError(
     val title: String,
     val message: String,
     val canRetry: Boolean = true,
+    val recoveryHint: String = "Your current AUDIO OS version and settings remain unchanged. Tap Check Again to retry.",
 ) {
     data object ManifestUrlNotConfigured : OtaError(
         title = "Update endpoint not configured",
         message = "Configure an HTTPS manifest URL (OTA_MANIFEST_URL) in Secrets or Update Manager Settings.",
         canRetry = false,
+        recoveryHint = "Open HTTPS Manifest Endpoint below and set your GitHub Pages update-manifest.json URL.",
     )
 
     data object SigningCertNotPinned : OtaError(
         title = "Signing certificate not pinned",
         message = "Configure OTA_SIGNING_CERT_SHA256 in Secrets / .env before installing sideloaded updates.",
         canRetry = false,
+        recoveryHint = "Pin your release certificate SHA-256 in Secrets / .env and rebuild the signed release APK.",
     )
 
     data object NoInternet : OtaError(
@@ -66,11 +69,13 @@ sealed class OtaError(
         } else {
             "Release asset URL could not be reached or failed HTTPS validation."
         },
+        recoveryHint = "Wait for the GitHub Actions release workflow to finish uploading assets, then tap Check Again.",
     )
 
     data class InsufficientStorage(val requiredMb: Long, val availableMb: Long) : OtaError(
         title = "Insufficient storage",
         message = "Need at least ${requiredMb} MB free to download safely (${availableMb} MB available).",
+        recoveryHint = "Free at least ${requiredMb} MB of device storage and resume the update.",
     )
 
     data object DownloadInterrupted : OtaError(
@@ -82,48 +87,56 @@ sealed class OtaError(
         title = "Checksum verification failed",
         message = "The downloaded APK SHA-256 did not match the manifest. The file was rejected and removed.",
         canRetry = true,
+        recoveryHint = "Re-download on a stable connection. If this persists, verify checksums.sha256 in GitHub Releases.",
     )
 
     data object InvalidPackageName : OtaError(
         title = "Package identity mismatch",
         message = "The APK applicationId does not match AUDIO OS. Installation blocked.",
         canRetry = false,
+        recoveryHint = "Your installed AUDIO OS build was not modified. Only install APKs built for this package ID.",
     )
 
     data object UntrustedSigningCertificate : OtaError(
         title = "Untrusted signing certificate",
         message = "APK signing certificate does not match the pinned AUDIO OS certificate. Installation blocked.",
         canRetry = false,
+        recoveryHint = "Keep your current version. Release APKs must be signed with the exact pinned upload key.",
     )
 
     data object DowngradeOrSameVersion : OtaError(
         title = "Version check rejected",
         message = "The APK versionCode is not newer than the installed version.",
         canRetry = false,
+        recoveryHint = "Android blocks in-place downgrades. To roll back manually, back up settings, uninstall, and install an older signed GitHub Release APK, or publish a higher versionCode fix.",
     )
 
     data object UnsupportedAndroidVersion : OtaError(
         title = "Incompatible Android version",
         message = "This update requires a newer Android OS version than your device supports.",
         canRetry = false,
+        recoveryHint = "Remain on your current AUDIO OS version until your device OS is upgraded.",
     )
 
     data object UnknownAppSourcesDenied : OtaError(
         title = "Install permission required",
         message = "Allow AUDIO OS to install unknown apps in Android Settings to apply this verified update.",
         canRetry = true,
+        recoveryHint = "Tap Allow above to grant permission, then tap Install Update again.",
     )
 
     data object InstallationCancelled : OtaError(
         title = "Installation cancelled",
         message = "Your existing AUDIO OS installation and settings remain intact.",
         canRetry = true,
+        recoveryHint = "No changes were applied. You can install later from the verified package or re-check anytime.",
     )
 
     data class InstallFailed(val detail: String) : OtaError(
         title = "Installation failed",
         message = detail,
         canRetry = true,
+        recoveryHint = "Your previous AUDIO OS installation remains intact. Retry installation or download the release APK directly from GitHub Releases if needed.",
     )
 }
 
